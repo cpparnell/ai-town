@@ -3,6 +3,8 @@
 const OPENAI_EMBEDDING_DIMENSION = 1536;
 const TOGETHER_EMBEDDING_DIMENSION = 768;
 const OLLAMA_EMBEDDING_DIMENSION = 1024;
+// Anthropic uses Voyage AI for embeddings; voyage-3 outputs 1024 dimensions
+const ANTHROPIC_EMBEDDING_DIMENSION = 1024;
 
 export const EMBEDDING_DIMENSION: number = OLLAMA_EMBEDDING_DIMENSION;
 
@@ -35,12 +37,15 @@ export function detectMismatchedLLMProvider() {
 }
 
 export interface LLMConfig {
-  provider: 'openai' | 'together' | 'ollama' | 'custom';
+  provider: 'openai' | 'together' | 'ollama' | 'custom' | 'anthropic';
   url: string; // Should not have a trailing slash
   chatModel: string;
   embeddingModel: string;
   stopWords: string[];
   apiKey: string | undefined;
+  // For providers that use a separate service for embeddings (e.g., Anthropic uses Voyage AI)
+  embeddingUrl?: string;
+  embeddingApiKey?: string;
 }
 
 export function getLLMConfig(): LLMConfig {
@@ -70,6 +75,29 @@ export function getLLMConfig(): LLMConfig {
         process.env.TOGETHER_EMBEDDING_MODEL ?? 'togethercomputer/m2-bert-80M-8k-retrieval',
       stopWords: ['<|eot_id|>'],
       apiKey: process.env.TOGETHER_API_KEY,
+    };
+  }
+  if (provider ? provider === 'anthropic' : process.env.ANTHROPIC_API_KEY) {
+    if (EMBEDDING_DIMENSION !== ANTHROPIC_EMBEDDING_DIMENSION) {
+      throw new Error('EMBEDDING_DIMENSION must be 1024 for Anthropic (using Voyage AI embeddings)');
+    }
+    const voyageApiKey = process.env.VOYAGE_API_KEY;
+    if (!voyageApiKey) {
+      throw new Error(
+        "VOYAGE_API_KEY is required when using Anthropic for embeddings. " +
+        "Voyage AI (https://www.voyageai.com) is Anthropic's recommended embedding partner. " +
+        "Run: npx convex env set VOYAGE_API_KEY 'your-key'",
+      );
+    }
+    return {
+      provider: 'anthropic',
+      url: 'https://api.anthropic.com',
+      chatModel: process.env.ANTHROPIC_CHAT_MODEL ?? 'claude-opus-4-6',
+      embeddingModel: process.env.ANTHROPIC_EMBEDDING_MODEL ?? 'voyage-3',
+      stopWords: [],
+      apiKey: process.env.ANTHROPIC_API_KEY,
+      embeddingUrl: 'https://api.voyageai.com',
+      embeddingApiKey: voyageApiKey,
     };
   }
   if (process.env.LLM_API_URL) {
@@ -109,12 +137,16 @@ export function getLLMConfig(): LLMConfig {
   };
 }
 
-const AuthHeaders = (): Record<string, string> =>
-  getLLMConfig().apiKey
-    ? {
-        Authorization: 'Bearer ' + getLLMConfig().apiKey,
-      }
-    : {};
+const AuthHeaders = (): Record<string, string> => {
+  const config = getLLMConfig();
+  if (config.provider === 'anthropic') {
+    return {
+      'x-api-key': config.apiKey ?? '',
+      'anthropic-version': '2023-06-01',
+    };
+  }
+  return config.apiKey ? { Authorization: 'Bearer ' + config.apiKey } : {};
+};
 
 // Overload for non-streaming
 export async function chatCompletion(
@@ -138,6 +170,11 @@ export async function chatCompletion(
   },
 ) {
   const config = getLLMConfig();
+
+  if (config.provider === 'anthropic') {
+    return anthropicChatCompletion(body, config);
+  }
+
   body.model = body.model ?? config.chatModel;
   const stopWords = body.stop ? (typeof body.stop === 'string' ? [body.stop] : body.stop) : [];
   if (config.stopWords) stopWords.push(...config.stopWords);
@@ -187,6 +224,77 @@ export async function chatCompletion(
   };
 }
 
+async function anthropicChatCompletion(
+  body: Omit<CreateChatCompletionRequest, 'model'> & { model?: string },
+  config: LLMConfig,
+) {
+  const model = body.model ?? config.chatModel;
+  const stopWords = body.stop ? (typeof body.stop === 'string' ? [body.stop] : body.stop) : [];
+  if (config.stopWords) stopWords.push(...config.stopWords);
+
+  // Extract system messages and convert remaining messages to Anthropic format
+  let systemPrompt: string | undefined;
+  const messages: { role: 'user' | 'assistant'; content: string }[] = [];
+  for (const msg of body.messages) {
+    if (msg.role === 'system') {
+      systemPrompt = systemPrompt
+        ? systemPrompt + '\n' + (msg.content ?? '')
+        : (msg.content ?? undefined);
+    } else if (msg.role === 'user' || msg.role === 'assistant') {
+      messages.push({ role: msg.role, content: msg.content ?? '' });
+    }
+  }
+
+  const anthropicBody: Record<string, unknown> = {
+    model,
+    max_tokens: body.max_tokens ?? 4096,
+    messages,
+    ...(systemPrompt !== undefined ? { system: systemPrompt } : {}),
+    ...(stopWords.length > 0 ? { stop_sequences: stopWords } : {}),
+    ...(body.temperature != null ? { temperature: body.temperature } : {}),
+    ...(body.top_p != null ? { top_p: body.top_p } : {}),
+    ...(body.stream ? { stream: true } : {}),
+  };
+
+  console.log(anthropicBody);
+  const {
+    result: content,
+    retries,
+    ms,
+  } = await retryWithBackoff(async () => {
+    const result = await fetch(config.url + '/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': config.apiKey ?? '',
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify(anthropicBody),
+    });
+    if (!result.ok) {
+      const error = await result.text();
+      console.error({ error });
+      throw {
+        retry: result.status === 429 || result.status >= 500,
+        error: new Error(`Anthropic chat completion failed with code ${result.status}: ${error}`),
+      };
+    }
+    if (body.stream) {
+      return new AnthropicChatCompletionContent(result.body!, stopWords);
+    } else {
+      const json = (await result.json()) as AnthropicMessageResponse;
+      const content = json.content?.[0]?.text;
+      if (content === undefined) {
+        throw new Error('Unexpected result from Anthropic: ' + JSON.stringify(json));
+      }
+      console.log(content);
+      return content;
+    }
+  });
+
+  return { content, retries, ms };
+}
+
 export async function tryPullOllama(model: string, error: string) {
   if (error.includes('try pulling')) {
     console.error('Embedding model not found, pulling from Ollama');
@@ -212,16 +320,23 @@ export async function fetchEmbeddingBatch(texts: string[]) {
       ),
     };
   }
+  // Use a separate embedding URL/key when configured (e.g. Anthropic uses Voyage AI)
+  const embeddingUrl = config.embeddingUrl ?? config.url;
+  const embeddingAuthHeader =
+    config.embeddingApiKey !== undefined
+      ? { Authorization: 'Bearer ' + config.embeddingApiKey }
+      : AuthHeaders();
+
   const {
     result: json,
     retries,
     ms,
   } = await retryWithBackoff(async () => {
-    const result = await fetch(config.url + '/v1/embeddings', {
+    const result = await fetch(embeddingUrl + '/v1/embeddings', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...AuthHeaders(),
+        ...embeddingAuthHeader,
       },
 
       body: JSON.stringify({
@@ -389,6 +504,19 @@ interface CreateEmbeddingResponse {
   usage: {
     prompt_tokens: number;
     total_tokens: number;
+  };
+}
+
+interface AnthropicMessageResponse {
+  id: string;
+  type: string;
+  role: string;
+  content: { type: string; text: string }[];
+  model: string;
+  stop_reason: string;
+  usage: {
+    input_tokens: number;
+    output_tokens: number;
   };
 }
 
@@ -599,8 +727,8 @@ const suffixOverlapsPrefix = (s1: string, s2: string) => {
 };
 
 export class ChatCompletionContent {
-  private readonly body: ReadableStream<Uint8Array>;
-  private readonly stopWords: string[];
+  protected readonly body: ReadableStream<Uint8Array>;
+  protected readonly stopWords: string[];
 
   constructor(body: ReadableStream<Uint8Array>, stopWords: string[]) {
     this.body = body;
@@ -681,6 +809,35 @@ export class ChatCompletionContent {
       }
     } finally {
       reader.releaseLock();
+    }
+  }
+}
+
+// Handles Anthropic's SSE streaming format for the Messages API.
+// Anthropic emits `event: content_block_delta` lines with a separate `data:` line,
+// unlike the OpenAI format where each `data:` line is a self-contained JSON object.
+export class AnthropicChatCompletionContent extends ChatCompletionContent {
+  async *readInner() {
+    for await (const chunk of this.splitStream(this.body)) {
+      for (const line of chunk.split('\n')) {
+        if (line.startsWith('data: ')) {
+          try {
+            const json = JSON.parse(line.substring('data: '.length)) as {
+              type: string;
+              delta?: { type: string; text?: string };
+            };
+            if (
+              json.type === 'content_block_delta' &&
+              json.delta?.type === 'text_delta' &&
+              json.delta.text
+            ) {
+              yield json.delta.text;
+            }
+          } catch (_e) {
+            // Skip invalid JSON (e.g., final [DONE] message)
+          }
+        }
+      }
     }
   }
 }
