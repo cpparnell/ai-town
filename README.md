@@ -24,7 +24,7 @@ above) are written in Python.
 - 💻 [Stack](#stack)
 - 🧠 [Installation](#installation) (cloud, local, Docker, self-host, Fly.io, ...)
 - 💻️ [Windows Pre-requisites](#windows-installation)
-- 🤖 [Configure your LLM of choice](#connect-an-llm) (Ollama, OpenAI, Together.ai, ...)
+- 🤖 [Configure your LLM of choice](#connect-an-llm) (Ollama, OpenAI, Together.ai, Anthropic, ...)
 - 👤 [Customize - YOUR OWN simulated world](#customize-your-own-simulation)
 - 👩‍💻 [Deploying to production](#deploy-the-app-to-production)
 - 🐛 [Troubleshooting](#troubleshooting)
@@ -35,8 +35,8 @@ above) are written in Python.
 - Auth (Optional): [Clerk](https://clerk.com/)
 - Default chat model is `llama3` and embeddings with `mxbai-embed-large`.
 - Local inference: [Ollama](https://github.com/jmorganca/ollama)
-- Configurable for other cloud LLMs: [Together.ai](https://together.ai/) or anything that speaks the
-  [OpenAI API](https://platform.openai.com/). PRs welcome to add more cloud provider support.
+- Configurable for other cloud LLMs: [Anthropic](https://www.anthropic.com/), [Together.ai](https://together.ai/),
+  or anything that speaks the [OpenAI API](https://platform.openai.com/). PRs welcome to add more cloud provider support.
 - Background Music Generation: [Replicate](https://replicate.com/) using
   [MusicGen](https://huggingface.co/spaces/facebook/MusicGen)
 
@@ -232,9 +232,27 @@ npx convex env set TOGETHER_API_KEY 'your-key'
 Optional: choose models via `TOGETHER_CHAT_MODEL`, `TOGETHER_EMBEDDING_MODEL`. The embedding model's
 dimension must match `EMBEDDING_DIMENSION`.
 
+### Anthropic
+
+To use Anthropic's Claude models, set your API keys. Chat is handled by the Anthropic Messages API
+and embeddings are provided by [Voyage AI](https://www.voyageai.com) (Anthropic's recommended
+embedding partner). The `voyage-3` embedding model outputs 1024-dimensional vectors, matching the
+default `EMBEDDING_DIMENSION`, so **no code change is required**.
+
+Get an Anthropic API key at https://console.anthropic.com/settings/keys and a Voyage AI key at
+https://dash.voyageai.com.
+
+```sh
+npx convex env set ANTHROPIC_API_KEY 'your-anthropic-key'
+npx convex env set VOYAGE_API_KEY 'your-voyage-key'
+```
+
+Optional: choose models with `ANTHROPIC_CHAT_MODEL` (default: `claude-opus-4-6`) and
+`ANTHROPIC_EMBEDDING_MODEL` (default: `voyage-3`).
+
 ### Other OpenAI-compatible API
 
-You can use any OpenAI-compatible API, such as Anthropic, Groq, or Azure.
+You can use any OpenAI-compatible API, such as Groq or Azure.
 
 - Change the `EMBEDDING_DIMENSION` in `convex/util/llm.ts` to match the dimension of your embedding
   model.
