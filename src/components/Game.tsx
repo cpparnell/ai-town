@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import PixiGame from './PixiGame.tsx';
 
 import { useElementSize } from 'usehooks-ts';
@@ -11,6 +11,7 @@ import { useHistoricalTime } from '../hooks/useHistoricalTime.ts';
 import { DebugTimeManager } from './DebugTimeManager.tsx';
 import { GameId } from '../../convex/aiTown/ids.ts';
 import { useServerGame } from '../hooks/serverGame.ts';
+import { toast } from 'react-toastify';
 
 export const SHOW_DEBUG_UI = !!import.meta.env.VITE_SHOW_DEBUG_UI;
 
@@ -35,6 +36,28 @@ export default function Game() {
   const { historicalTime, timeManager } = useHistoricalTime(worldState?.engine);
 
   const scrollViewRef = useRef<HTMLDivElement>(null);
+
+  // Notify the player when an NPC invites them to a conversation.
+  const humanTokenIdentifier = useQuery(api.world.userStatus, worldId ? { worldId } : 'skip');
+  const humanPlayer =
+    game && [...game.world.players.values()].find((p) => p.human === humanTokenIdentifier);
+  const humanConversation = humanPlayer ? game?.world.playerConversation(humanPlayer) : undefined;
+  const notifiedConvRef = useRef<string | undefined>();
+  useEffect(() => {
+    if (!humanConversation || !humanPlayer) {
+      notifiedConvRef.current = undefined;
+      return;
+    }
+    const status = humanConversation.participants.get(humanPlayer.id)?.status;
+    if (status?.kind === 'invited' && humanConversation.id !== notifiedConvRef.current) {
+      notifiedConvRef.current = humanConversation.id;
+      const inviterId = [...humanConversation.participants.keys()].find(
+        (id) => id !== humanPlayer.id,
+      );
+      const inviterName = inviterId ? game?.playerDescriptions.get(inviterId)?.name : undefined;
+      toast(`${inviterName ?? 'Someone'} wants to talk! Click them to accept.`);
+    }
+  }, [humanConversation, humanPlayer, game]);
 
   if (!worldId || !engineId || !game) {
     return null;

@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { useMutation, useQuery } from 'convex/react';
-import { KeyboardEvent, useRef, useState } from 'react';
+import { KeyboardEvent, useRef } from 'react';
 import { api } from '../../convex/_generated/api';
 import { Id } from '../../convex/_generated/dataModel';
 import { useSendInput } from '../hooks/sendInput';
@@ -25,6 +25,7 @@ export function MessageInput({
   const inflightUuid = useRef<string | undefined>();
   const writeMessage = useMutation(api.messages.writeMessage);
   const startTyping = useSendInput(engineId, 'startTyping');
+  const finishSendingMessage = useSendInput(engineId, 'finishSendingMessage');
   const currentlyTyping = conversation.isTyping;
 
   const onKeyDown = async (e: KeyboardEvent) => {
@@ -71,6 +72,11 @@ export function MessageInput({
       conversationId: conversation.id,
       text,
       messageUuid,
+    });
+    await finishSendingMessage({
+      playerId: humanPlayer.id,
+      conversationId: conversation.id,
+      timestamp: Date.now(),
     });
   };
   return (
